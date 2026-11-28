@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { pickVoice, voicesFor } from "@/lib/voices";
 import { AI_VOICES, DEFAULT_AI_VOICE } from "@/lib/tts-voices";
-import { fetchNarration, newAudioContext } from "@/lib/narration-client";
+import { fetchNarration, newAudioContext, RateLimitError } from "@/lib/narration-client";
 import { uploadToCloudinary } from "@/lib/cloudinary-client";
 import { analyzeNarration, fadeOutMaster, finalizeMix, loudness, makeMaster, playFaded, type Narration } from "@/lib/audio-utils";
 import { BEAT_STYLES, scheduleBeat, type BeatStyleId, type Interval } from "@/lib/beat";
@@ -100,8 +100,9 @@ function seekVideo(v: HTMLVideoElement, time: number): Promise<void> {
 
 const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Prepares the AI narration of every scene. One scene failing (busy server, free limit) no longer
-// throws away all the other scenes: each scene is retried, and the ones that worked are kept.
+// Prepares the AI narration of every scene. One scene failing (busy server) no longer throws away the
+// other scenes. When the free limit is reached we STOP at once (asking again only wastes the limit).
+// Narrations that worked are saved on this device, so they are never requested twice.
 async function narrateScenes(
   ctx: BaseAudioContext,
   clips: Clip[],
@@ -112,25 +113,31 @@ async function narrateScenes(
   const scenes = Array.from(new Set(clips.map((c) => c.scene)));
   let failed = 0;
   let lastError = "";
+  let limited = false;
   let n = 0;
   for (const sc of scenes) {
     n++;
     const text = clips.find((c) => c.scene === sc && c.speak)?.speak;
     if (!text) continue;
+    if (limited) {
+      failed++;
+      continue;
+    }
     onStep(n, scenes.length);
     let ok = false;
-    for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+    for (let attempt = 0; attempt < 2 && !ok && !limited; attempt++) {
       try {
         audio.set(sc, analyzeNarration(await fetchNarration(ctx, text, voice)));
         ok = true;
       } catch (e) {
         lastError = (e as Error).message;
-        if (attempt < 2) await sleepMs(1500 * (attempt + 1));
+        if (e instanceof RateLimitError) limited = true;
+        else if (attempt < 1) await sleepMs(2000);
       }
     }
     if (!ok) failed++;
   }
-  return { audio, failed, lastError };
+  return { audio, failed, lastError, limited };
 }
 
 // Opens the finished MP4 again and checks that its sound track really has sound in it.
@@ -390,7 +397,11 @@ export default function Documentary({
               ? `Simulizi ya AI haikupatikana (${r.lastError}).`
               : `Simulizi ya maeneo ${r.failed} haikupatikana (${r.lastError}).`
           );
-          notes.push("Bonyeza 'Pakua MP4' tena baada ya muda mfupi: maeneo yaliyofanikiwa hayarudiwi.");
+          notes.push(
+            r.limited
+              ? "Maeneo yaliyofanikiwa yamehifadhiwa kwenye kifaa hiki. Kikomo kikiwekwa upya, bonyeza 'Pakua MP4' tena: hayarudiwi, yanaombwa yaliyobaki tu."
+              : "Bonyeza 'Pakua MP4' tena baada ya muda mfupi: maeneo yaliyofanikiwa hayarudiwi."
+          );
         }
       } else {
         notes.push("Sauti ya kifaa haiwezi kuingia kwenye faili la video. Chagua 'Sauti ya AI' ili simulizi iwemo.");
