@@ -72,6 +72,7 @@ export async function POST(req: Request) {
   );
 
   let lastStatus = 502;
+  let limited = false;
   for (const model of models) {
     try {
       const out = await synth(model, key, text, voice);
@@ -81,6 +82,7 @@ export async function POST(req: Request) {
         });
       }
       lastStatus = out.status;
+      if (out.status === 429) limited = true;
       // Non-temporary errors (e.g. invalid key) will not improve with another model.
       if (![404, 429, 500, 502, 503, 504].includes(out.status)) break;
     } catch {
@@ -88,11 +90,18 @@ export async function POST(req: Request) {
     }
   }
 
+  if (limited) {
+    return NextResponse.json(
+      {
+        error:
+          "Kikomo cha sauti ya AI kimefika (huduma ya bure ina idadi ndogo ya maombi kwa siku). Kikomo cha siku huwekwa upya karibu saa 10 hadi 11 asubuhi kwa saa za Tanzania, au washa billing kwenye Google AI Studio.",
+      },
+      { status: 429 }
+    );
+  }
   const message =
-    lastStatus === 429
-      ? "Kikomo cha bure cha sauti ya AI kimefika. Jaribu tena baadaye."
-      : lastStatus === 401 || lastStatus === 403
-        ? "Funguo ya Gemini haikubaliwi kwa huduma ya sauti."
-        : "Huduma ya sauti ya AI ina msongamano sasa. Jaribu tena baada ya muda mfupi.";
+    lastStatus === 401 || lastStatus === 403
+      ? "Funguo ya Gemini haikubaliwi kwa huduma ya sauti."
+      : "Huduma ya sauti ya AI ina msongamano sasa. Jaribu tena baada ya muda mfupi.";
   return NextResponse.json({ error: message }, { status: 503 });
 }
