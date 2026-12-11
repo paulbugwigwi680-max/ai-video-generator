@@ -206,13 +206,6 @@ function drawFrame(
   const lines = wrapText(ctx, clip.caption, W - 160).slice(0, 3);
   lines.forEach((l, k) => ctx.fillText(l, 80, H - 40 - (lines.length - 1 - k) * 42));
 
-  // Brand mark
-  ctx.font = "800 20px system-ui, sans-serif";
-  ctx.fillStyle = "rgba(255,255,255,0.78)";
-  ctx.textAlign = "right";
-  ctx.fillText("B U G W I G W I", W - 36, 44);
-  ctx.textAlign = "left";
-
   // Fade in from black at the start and out to black at the end.
   const fade = Math.min(1, Math.max(Math.max(0, 1 - t / 0.5), Math.max(0, (t - (total - END_FADE)) / END_FADE)));
   if (fade > 0) {
