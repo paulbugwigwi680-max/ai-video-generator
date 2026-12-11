@@ -166,13 +166,6 @@ function drawScene(
     remaining -= line.length + 1;
   });
 
-  // Mark: this video is AI-generated
-  ctx.font = "700 18px system-ui, sans-serif";
-  ctx.fillStyle = "rgba(255,255,255,0.75)";
-  ctx.textAlign = "right";
-  ctx.fillText("AI · BUGWIGWI", W - 28, 40);
-  ctx.textAlign = "left";
-
   if (fade > 0) {
     ctx.fillStyle = `rgba(0,0,0,${Math.min(1, fade)})`;
     ctx.fillRect(0, 0, W, H);
