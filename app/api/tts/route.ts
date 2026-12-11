@@ -29,7 +29,7 @@ type GeminiPart = { inlineData?: { data?: string; mimeType?: string } };
 
 type SynthResult = { status: number; wav: Buffer | null; reason: string };
 
-async function synth(model: string, key: string, text: string, voice: string): Promise<SynthResult> {
+async function synth(model: string, key: string, text: string, voice: string, timeoutMs: number): Promise<SynthResult> {
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",
     headers: { "x-goog-api-key": key, "content-type": "application/json" },
@@ -40,7 +40,7 @@ async function synth(model: string, key: string, text: string, voice: string): P
         speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
       },
     }),
-    signal: AbortSignal.timeout(27000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) {
     const j = await res.json().catch(() => null);
@@ -64,7 +64,7 @@ async function discoverTtsModels(key: string): Promise<string[]> {
   try {
     const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", {
       headers: { "x-goog-api-key": key },
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return [];
     const j = await res.json();
@@ -103,6 +103,11 @@ export async function POST(req: Request) {
     new Set([env("GEMINI_TTS_MODEL") ?? "gemini-3.1-flash-tts-preview", env("GEMINI_TTS_FALLBACK_MODEL") ?? "gemini-2.5-flash-preview-tts"])
   );
 
+  // Vercel stops this function after 60 s and then answers with an empty 504. We keep our own time budget,
+  // so we always answer with a clear message before that happens.
+  const started = Date.now();
+  const remaining = () => 54000 - (Date.now() - started);
+
   let lastStatus = 502;
   let lastReason = "";
   let limited = false;
@@ -110,9 +115,11 @@ export async function POST(req: Request) {
 
   const attempt = async (model: string) => {
     if (tried.has(model)) return null;
+    const ms = Math.min(42000, remaining() - 1500);
+    if (ms < 6000) return null; // not enough time left for another try
     tried.add(model);
     try {
-      const out = await synth(model, key, text, voice);
+      const out = await synth(model, key, text, voice, ms);
       if (out.wav) {
         return new NextResponse(new Uint8Array(out.wav), {
           headers: { "Content-Type": "audio/wav", "Cache-Control": "private, max-age=3600" },
@@ -123,7 +130,7 @@ export async function POST(req: Request) {
       if (out.status === 429) limited = true;
     } catch {
       lastStatus = 504;
-      lastReason = "Muda umeisha (timeout).";
+      lastReason = "Google ilichelewa kujibu.";
     }
     return null;
   };
@@ -134,7 +141,8 @@ export async function POST(req: Request) {
     if (ok) return ok;
     if ([401, 403].includes(lastStatus)) break; // a bad key will not improve with another model
   }
-  if (![401, 403].includes(lastStatus) && !limited) {
+  // Only look for other models when the configured ones do not exist (404 / 400), never after a slow answer.
+  if ([400, 404].includes(lastStatus) && !limited && remaining() > 14000) {
     for (const model of (await discoverTtsModels(key)).slice(0, 3)) {
       const ok = await attempt(model);
       if (ok) return ok;
@@ -157,6 +165,8 @@ export async function POST(req: Request) {
       ? `Funguo ya Gemini haikubaliwi kwa huduma ya sauti.${why}`
       : lastStatus === 404
         ? `Modeli ya sauti haipatikani kwenye funguo yako.${why}`
+        : lastStatus === 504
+          ? "Google imechelewa kujibu sauti. Maneno ya eneo hili yanaweza kuwa marefu, au huduma ina kasi ndogo sasa. Jaribu tena."
         : `Huduma ya sauti ya AI imeshindikana.${why}`;
   return NextResponse.json({ error: message }, { status: 503 });
 }
