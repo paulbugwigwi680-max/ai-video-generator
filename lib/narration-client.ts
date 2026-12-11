@@ -89,7 +89,11 @@ export async function fetchNarration(
     });
     if (!res.ok) {
       const j = await res.json().catch(() => ({}));
-      const message = j.error ?? `Sauti ya AI imeshindikana (${res.status}).`;
+      const message =
+        j.error ??
+        (res.status === 504
+          ? "Seva ilichukua muda mrefu kutengeneza sauti (504). Jaribu tena."
+          : `Sauti ya AI imeshindikana (${res.status}).`);
       if (res.status === 429) throw new RateLimitError(message);
       throw new Error(message);
     }
