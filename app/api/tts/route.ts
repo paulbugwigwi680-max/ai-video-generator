@@ -27,7 +27,9 @@ function wavFromPcm(pcm: Buffer, sampleRate: number): Buffer {
 
 type GeminiPart = { inlineData?: { data?: string; mimeType?: string } };
 
-async function synth(model: string, key: string, text: string, voice: string) {
+type SynthResult = { status: number; wav: Buffer | null; reason: string };
+
+async function synth(model: string, key: string, text: string, voice: string): Promise<SynthResult> {
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",
     headers: { "x-goog-api-key": key, "content-type": "application/json" },
@@ -40,14 +42,44 @@ async function synth(model: string, key: string, text: string, voice: string) {
     }),
     signal: AbortSignal.timeout(27000),
   });
-  if (!res.ok) return { status: res.status as number, wav: null as Buffer | null };
+  if (!res.ok) {
+    const j = await res.json().catch(() => null);
+    const reason = String(j?.error?.message ?? "").replace(/\s+/g, " ").slice(0, 220);
+    console.error(`[tts] ${model} -> ${res.status} ${reason}`);
+    return { status: res.status, wav: null, reason };
+  }
 
   const json = await res.json();
   const parts: GeminiPart[] = json.candidates?.[0]?.content?.parts ?? [];
   const inline = parts.find((p) => p.inlineData?.data)?.inlineData;
-  if (!inline?.data) return { status: 502, wav: null };
+  if (!inline?.data) return { status: 502, wav: null, reason: "Google haikurudisha sauti." };
   const rate = Number(/rate=(\d+)/.exec(inline.mimeType ?? "")?.[1] ?? 24000);
-  return { status: 200, wav: wavFromPcm(Buffer.from(inline.data, "base64"), rate) };
+  return { status: 200, wav: wavFromPcm(Buffer.from(inline.data, "base64"), rate), reason: "" };
+}
+
+// Asks Google which text-to-speech models this key can really use (names change over time).
+let discovered: string[] | null = null;
+async function discoverTtsModels(key: string): Promise<string[]> {
+  if (discovered) return discovered;
+  try {
+    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", {
+      headers: { "x-goog-api-key": key },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return [];
+    const j = await res.json();
+    const names: string[] = (j.models ?? [])
+      .filter((m: { name?: string; supportedGenerationMethods?: string[] }) =>
+        /tts/i.test(m.name ?? "") && (m.supportedGenerationMethods ?? []).includes("generateContent")
+      )
+      .map((m: { name: string }) => m.name.replace(/^models\//, ""));
+    // flash models first (cheaper, bigger free limits)
+    names.sort((a, b) => Number(/flash/i.test(b)) - Number(/flash/i.test(a)));
+    discovered = names;
+    return names;
+  } catch {
+    return [];
+  }
 }
 
 export async function POST(req: Request) {
@@ -72,8 +104,13 @@ export async function POST(req: Request) {
   );
 
   let lastStatus = 502;
+  let lastReason = "";
   let limited = false;
-  for (const model of models) {
+  const tried = new Set<string>();
+
+  const attempt = async (model: string) => {
+    if (tried.has(model)) return null;
+    tried.add(model);
     try {
       const out = await synth(model, key, text, voice);
       if (out.wav) {
@@ -82,11 +119,26 @@ export async function POST(req: Request) {
         });
       }
       lastStatus = out.status;
+      lastReason = out.reason;
       if (out.status === 429) limited = true;
-      // Non-temporary errors (e.g. invalid key) will not improve with another model.
-      if (![404, 429, 500, 502, 503, 504].includes(out.status)) break;
     } catch {
       lastStatus = 504;
+      lastReason = "Muda umeisha (timeout).";
+    }
+    return null;
+  };
+
+  // 1) the configured models, 2) every TTS model Google lists for this key (handles renamed / retired models)
+  for (const model of models) {
+    const ok = await attempt(model);
+    if (ok) return ok;
+    if ([401, 403].includes(lastStatus)) break; // a bad key will not improve with another model
+  }
+  if (![401, 403].includes(lastStatus) && !limited) {
+    for (const model of (await discoverTtsModels(key)).slice(0, 3)) {
+      const ok = await attempt(model);
+      if (ok) return ok;
+      if (limited) break;
     }
   }
 
@@ -99,9 +151,12 @@ export async function POST(req: Request) {
       { status: 429 }
     );
   }
+  const why = lastReason ? ` Sababu kutoka Google (${lastStatus}): ${lastReason}` : ` (msimbo ${lastStatus})`;
   const message =
     lastStatus === 401 || lastStatus === 403
-      ? "Funguo ya Gemini haikubaliwi kwa huduma ya sauti."
-      : "Huduma ya sauti ya AI ina msongamano sasa. Jaribu tena baada ya muda mfupi.";
+      ? `Funguo ya Gemini haikubaliwi kwa huduma ya sauti.${why}`
+      : lastStatus === 404
+        ? `Modeli ya sauti haipatikani kwenye funguo yako.${why}`
+        : `Huduma ya sauti ya AI imeshindikana.${why}`;
   return NextResponse.json({ error: message }, { status: 503 });
 }
